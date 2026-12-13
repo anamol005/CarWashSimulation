@@ -1,87 +1,109 @@
+
 package simu.model;
 
+import java.util.Locale;
 import simu.framework.ArrivalProcess;
 import simu.framework.Engine;
 import simu.framework.Event;
+import simu.framework.SimulationListener;
 
+/** Routes cars through payment, washing, and their optional service. */
 public class MyEngine extends Engine {
+    /** Input settings for this run. */
     private SimulationSettings settings;
+    /** Receives updates, or is null for console output. */
+    private SimulationListener listener;
+    /** Schedules new car arrivals. */
     private ArrivalProcess arrivals;
-    private ServicePoint payment;
-    private ServicePoint washing;
-    private ServicePoint interior;
-    private ServicePoint waxing;
+    /** Service points ordered payment, washing, interior cleaning, and waxing. */
+    private ServicePoint[] points = new ServicePoint[4];
+    /** Number of cars that have left the car wash. */
     private int count;
+    /** Sum of completed cars' total times in the system. */
     private double totalTime;
+    /** Number of cars in each package. */
+    private int[] packageCounts = new int[3];
 
+    /** Creates an engine for console simulation. */
     public MyEngine(SimulationSettings settings) {
         this.settings = settings;
     }
 
+    /** Creates an engine for JavaFX simulation. */
+    public MyEngine(SimulationSettings settings, SimulationListener listener) {
+        this.settings = settings;
+        this.listener = listener;
+    }
+
+    /** Creates all four service points and schedules the first arrival. */
     protected void initialize() {
         arrivals = new ArrivalProcess(
                 settings.getArrivalMin(),
                 settings.getArrivalMax(),
                 EventType.ARRIVAL);
 
-        payment = new ServicePoint(
-                settings.getServiceMin(0), settings.getServiceMax(0),
-                EventType.PAYMENT_END, events);
+        EventType[] types = {
+                EventType.PAYMENT_END, EventType.WASH_END,
+                EventType.INTERIOR_END, EventType.WAX_END
+        };
 
-        washing = new ServicePoint(
-                settings.getServiceMin(1), settings.getServiceMax(1),
-                EventType.WASH_END, events);
-
-        interior = new ServicePoint(
-                settings.getServiceMin(2), settings.getServiceMax(2),
-                EventType.INTERIOR_END, events);
-
-        waxing = new ServicePoint(
-                settings.getServiceMin(3), settings.getServiceMax(3),
-                EventType.WAX_END, events);
+        for (int i = 0; i < points.length; i++) {
+            points[i] = new ServicePoint(
+                    settings.getServiceMin(i), settings.getServiceMax(i),
+                    types[i], events);
+        }
 
         arrivals.generateNext(events, settings.getEndTime());
+        log("Simulation started.");
     }
 
+    /** Processes an arrival or routes a car after a service completion. */
     protected void executeEvent(Event e) {
         Customer c;
 
         switch (e.getType()) {
             case ARRIVAL:
                 c = new Customer(choosePackage());
-                payment.addToQueue(c);
+                points[0].addToQueue(c);
+                packageCounts[c.getPackageType() - 1]++;
+                log("Car #" + c.getId() + " arrived (" + packageName(c) + ").");
                 arrivals.generateNext(events, settings.getEndTime());
                 break;
 
             case PAYMENT_END:
-                c = payment.endService();
-                washing.addToQueue(c);
+                c = points[0].endService();
+                log("Car #" + c.getId() + " finished Payment and joined Washing.");
+                points[1].addToQueue(c);
                 break;
 
             case WASH_END:
-                c = washing.endService();
+                c = points[1].endService();
+                log("Car #" + c.getId() + " finished Washing.");
 
                 if (c.getPackageType() == 2) {
-                    interior.addToQueue(c);
+                    points[2].addToQueue(c);
                 } else if (c.getPackageType() == 3) {
-                    waxing.addToQueue(c);
+                    points[3].addToQueue(c);
                 } else {
                     finish(c);
                 }
                 break;
 
             case INTERIOR_END:
-                c = interior.endService();
+                c = points[2].endService();
+                log("Car #" + c.getId() + " finished Interior Cleaning.");
                 finish(c);
                 break;
 
             case WAX_END:
-                c = waxing.endService();
+                c = points[3].endService();
+                log("Car #" + c.getId() + " finished Waxing.");
                 finish(c);
                 break;
         }
     }
 
+    /** Chooses a package using the configured percentages. */
     private int choosePackage() {
         int num = (int) (Math.random() * 100);
 
@@ -95,32 +117,89 @@ public class MyEngine extends Engine {
         return 1;
     }
 
+    /** Starts service at each point if a car is waiting. */
     protected void executeCEvents() {
-        payment.startService();
-        washing.startService();
-        interior.startService();
-        waxing.startService();
+        for (int i = 0; i < points.length; i++) {
+            points[i].startService();
+        }
     }
 
+    /** Sends the latest simulation state to the JavaFX window. */
+    protected void updateView() {
+        if (listener == null) {
+            return;
+        }
+
+        int[] queues = new int[4];
+        boolean[] busy = new boolean[4];
+
+        for (int i = 0; i < points.length; i++) {
+            queues[i] = points[i].getQueueSize();
+            busy[i] = points[i].isBusy();
+        }
+
+        listener.updated(clock.getTime(), queues, busy, count);
+
+        double[] utilization = new double[4];
+
+        for (int i = 0; i < points.length; i++) {
+            utilization[i] =
+                    points[i].getUtilization(clock.getTime()) * 100;
+        }
+
+        listener.statistics(utilization, packageCounts.clone());
+    }
+
+    /** Adds a message to the event log. */
+    private void log(String message) {
+        if (listener != null) {
+            listener.eventMessage(clock.getTime(), message);
+        }
+    }
+
+    /** Returns the package name of a car. */
+    private String packageName(Customer c) {
+        if (c.getPackageType() == 2) {
+            return "Interior";
+        } else if (c.getPackageType() == 3) {
+            return "Wax";
+        }
+
+        return "Basic";
+    }
+
+    /** Records a car that leaves the car wash. */
     private void finish(Customer c) {
         totalTime = totalTime + clock.getTime() - c.getStartTime();
         count++;
     }
 
+    /** Builds and displays the final simulation results. */
     protected void printResults() {
         double time = clock.getTime();
 
-        System.out.println("\nSimulation results");
-        System.out.println("Cars finished: " + count);
-        System.out.println("Simulation ended at: " + time);
+        String results = "Cars finished: " + count
+                + "\nSimulation ended at: "
+                + String.format(Locale.US, "%.2f", time) + " minutes\n";
 
         if (count > 0) {
-            System.out.println("Average total time: " + totalTime / count);
+            results += "Average total time: "
+                    + String.format(Locale.US, "%.2f", totalTime / count)
+                    + " minutes\n";
         }
 
-        payment.printResults("Payment", time);
-        washing.printResults("Washing", time);
-        interior.printResults("Interior cleaning", time);
-        waxing.printResults("Waxing", time);
+        String[] names = {
+                "Payment", "Washing", "Interior cleaning", "Waxing"
+        };
+
+        for (int i = 0; i < points.length; i++) {
+            results += points[i].getResults(names[i], time);
+        }
+
+        if (listener == null) {
+            System.out.print(results);
+        } else {
+            listener.finished(results);
+        }
     }
 }
